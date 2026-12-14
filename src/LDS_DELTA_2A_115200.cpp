@@ -12,6 +12,7 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
+// Modified to size the receive buffer for a complete packet and validate lengths.
 #include "LDS_DELTA_2A_115200.h"
 
 void LDS_DELTA_2A_115200::init() {
@@ -20,11 +21,12 @@ void LDS_DELTA_2A_115200::init() {
   scan_freq_hz = 0;
   scan_freq_hz_setpoint = get_default_scan_freq_hz();
   parser_state = 0;
+  parser_idx = 0;
   checksum = 0;
 
   uint16_t max_data_samples = get_max_data_sample_count();
   uint16_t max_data_len_bytes = (uint16_t) (sizeof(meas_sample_t) * max_data_samples);
-  rx_buffer = new uint8_t[max_data_len_bytes];
+  rx_buffer = new uint8_t[sizeof(packet_header_t) + max_data_len_bytes + sizeof(uint16_t)];
 
   scanFreqPID.init(&scan_freq_hz, &pwm_val, &scan_freq_hz_setpoint, 3.0e-1, 1.0e-1, 0.0, PID_v1::DIRECT);
   scanFreqPID.SetOutputLimits(0, 1.0);
@@ -130,9 +132,9 @@ LDS::result_t LDS_DELTA_2A_115200::processByte(uint8_t c) {
   uint16_t max_data_len_bytes = (uint16_t) (sizeof(meas_sample_t) * max_data_samples);
   uint16_t max_packet_len_bytes_less_crc = max_data_len_bytes + sizeof(packet_header_t);
 
-  if (parser_idx >= max_packet_len_bytes_less_crc) {
+  if (parser_idx >= max_packet_len_bytes_less_crc + sizeof(uint16_t)) {
     parser_idx = 0;
-    return RESULT_OK;//ERROR_INVALID_PACKET;
+    return ERROR_INVALID_PACKET;
   }
 
   rx_buffer[parser_idx++] = c;
@@ -152,7 +154,7 @@ LDS::result_t LDS_DELTA_2A_115200::processByte(uint8_t c) {
 
   case 3:
     packet_length = decodeUInt16(packet_header->packet_length);
-    if (packet_length > max_packet_len_bytes_less_crc + sizeof(uint16_t))
+    if (packet_length > max_packet_len_bytes_less_crc)
       result = ERROR_INVALID_PACKET;
     break;
 
@@ -176,7 +178,9 @@ LDS::result_t LDS_DELTA_2A_115200::processByte(uint8_t c) {
 
   case 8: // data length LSB
     data_length = decodeUInt16(packet_header->data_length);
-    if (data_length == 0 || data_length > max_data_len_bytes)
+    packet_length = decodeUInt16(packet_header->packet_length);
+    // Eight bytes precede the data field; packet_length excludes the checksum.
+    if (data_length == 0 || packet_length != 8u + data_length)
       result = ERROR_INVALID_PACKET;
     break;
 
@@ -198,13 +202,8 @@ LDS::result_t LDS_DELTA_2A_115200::processByte(uint8_t c) {
     scan_freq_hz = packet_header->scan_freq_x20 * 0.05;
 
     if (packet_header->data_type == DATA_TYPE_RPM_AND_MEAS) {
-      uint16_t start_angle_x100 = decodeUInt16(packet_header->start_angle_x100);
-      bool scan_completed = start_angle_x100 == 0;
-
-      postPacket(rx_buffer, parser_idx, scan_completed);
-
       data_length = decodeUInt16(packet_header->data_length);
-      if (data_length < 8) {
+      if (data_length < 8 || (data_length - 5) % 3 != 0) {
         result = ERROR_INVALID_PACKET;
         break;
       }
@@ -214,6 +213,10 @@ LDS::result_t LDS_DELTA_2A_115200::processByte(uint8_t c) {
         result = ERROR_INVALID_PACKET;
         break;
       }
+
+      uint16_t start_angle_x100 = decodeUInt16(packet_header->start_angle_x100);
+      bool scan_completed = start_angle_x100 == 0;
+      postPacket(rx_buffer, parser_idx, scan_completed);
 
       //int16_t offset_angle_x100 = (int16_t)decodeUInt16((uint16_t)packet_header->offset_angle_x100);
       float start_angle = start_angle_x100 * 0.01;
