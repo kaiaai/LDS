@@ -20,6 +20,7 @@ void LDS_DELTA_2C_115200::init() {
   scan_freq_hz = 0;
   scan_freq_hz_setpoint = get_default_scan_freq_hz();
   parser_state = 0;
+  parser_idx = 0;
   checksum = 0;
   // 0xFFFF so the very first packet reports scan_completed (a new scan starts
   // at capture time); afterwards it always holds a real start angle.
@@ -139,9 +140,11 @@ LDS::result_t LDS_DELTA_2C_115200::processByte(uint8_t c) {
   uint16_t max_data_len_bytes = (uint16_t) (sizeof(meas_sample_t) * max_data_samples);
   uint16_t max_packet_len_bytes_less_crc = max_data_len_bytes + sizeof(packet_header_t);
 
-  if (parser_idx >= max_packet_len_bytes_less_crc) {
+  // rx_buffer holds a full packet including its 2-byte checksum; stopping at
+  // max_packet_len_bytes_less_crc made a maximum-size packet impossible to finish
+  if (parser_idx >= max_packet_len_bytes_less_crc + sizeof(uint16_t)) {
     parser_idx = 0;
-    return RESULT_OK;//ERROR_INVALID_PACKET;
+    return ERROR_INVALID_PACKET;
   }
 
   rx_buffer[parser_idx++] = c;
@@ -161,7 +164,8 @@ LDS::result_t LDS_DELTA_2C_115200::processByte(uint8_t c) {
 
   case 3:
     packet_length = decodeUInt16(packet_header->packet_length);
-    if (packet_length > max_packet_len_bytes_less_crc + sizeof(uint16_t))
+    // packet_length excludes the checksum
+    if (packet_length > max_packet_len_bytes_less_crc)
       result = ERROR_INVALID_PACKET;
     break;
 
@@ -187,7 +191,11 @@ LDS::result_t LDS_DELTA_2C_115200::processByte(uint8_t c) {
     data_length = decodeUInt16(packet_header->data_length);
     // 2C dlen includes the 7 header bytes (freq/off/start/end), so the upper
     // bound is 7 + 3*max_samples, not 3*max_samples like the other variants
-    if (data_length == 0 || data_length > 7 + max_data_len_bytes)
+    // and the data field must fit inside the packet (8 bytes precede it), so
+    // samples are never read from bytes left over from an earlier packet
+    packet_length = decodeUInt16(packet_header->packet_length);
+    if (data_length == 0 || data_length > 7 + max_data_len_bytes ||
+        8u + data_length > packet_length)
       result = ERROR_INVALID_PACKET;
     break;
 
@@ -218,8 +226,6 @@ LDS::result_t LDS_DELTA_2C_115200::processByte(uint8_t c) {
       // than 90 deg marks the first packet of a new scan.
       bool scan_completed = start_angle_x100 < last_start_angle_x100 - 9000;
 
-      postPacket(rx_buffer, parser_idx, scan_completed);
-
       data_length = decodeUInt16(packet_header->data_length);
       if (data_length < 10) { // 7 header bytes + 1 sample
         result = ERROR_INVALID_PACKET;
@@ -231,6 +237,9 @@ LDS::result_t LDS_DELTA_2C_115200::processByte(uint8_t c) {
         result = ERROR_INVALID_PACKET;
         break;
       }
+
+      // post only packets that passed validation
+      postPacket(rx_buffer, parser_idx, scan_completed);
 
       // advance the wrap reference only on frames that carry samples, so the
       // scan_completed flag is never lost on an empty (sample-less) frame
