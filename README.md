@@ -110,6 +110,14 @@ LidarSerial.begin(baud_rate, SERIAL_8N1, 4, 5); // GPIO4 as RX1, GPIO5 as TX1
 
 ## Release notes
 
+## Unreleased
+- added Delta-2D, LDS08RR (Delta protocol), LDS08RR (Camsense protocol), RPLIDAR C1 (contributed by K7MDL2), HLS-LFCD2, LDROBOT LD06, LDROBOT STL19P, YDLIDAR T-mini, LDS01RR, COIN-D4A, 3irobotix Delta-2C PRO
+- Camsense X1: packet checksum now verified
+- major bugfix: Delta-2A, Delta-2A 230400, Delta-2B, Delta-2D, Delta-2G, LDS08RR (Delta protocol) receive buffer overflow
+  - the receive buffer was sized for the samples only, not the packet header and checksum, so larger packets overwrote heap memory and could crash or reboot an ESP32
+  - thanks to [Oil-YEYE](https://github.com/Oil-YEYE) ([issue #18](https://github.com/kaiaai/LDS/issues/18), [PR #19](https://github.com/kaiaai/LDS/pull/19))
+- bugfix: Delta-2C maximum-size packets could not complete; Delta packets are now validated before being passed to the packet callback
+
 ## v0.6.4
 - LDROBOT LD19 supported
 
